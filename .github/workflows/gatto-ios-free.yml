@@ -136,6 +136,9 @@ jobs:
           P12: ${{ secrets.GATTO_IOS_CERTIFICATE_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.GATTO_IOS_CERTIFICATE_PASSWORD }}
           PROFILE: ${{ secrets.GATTO_IOS_PROFILE_BASE64 }}
+          ASC_ID: ${{ secrets.GATTO_ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.GATTO_ASC_ISSUER_ID }}
+          ASC_KEY: ${{ secrets.GATTO_ASC_PRIVATE_KEY_BASE64 }}
           VERSION: ${{ steps.version.outputs.version }}
           BUILD: ${{ steps.version.outputs.build }}
         working-directory: source
@@ -155,8 +158,112 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" login.keychain-db
           security default-keychain -s "$KC"
-          security find-identity -v -p codesigning "$KC" | grep -q "Apple Distribution" || { echo "::error::Certificato Apple Distribution non disponibile nel portachiavi"; exit 1; }
-          security cms -D -i "$RUNNER_TEMP/gatto.mobileprovision" > "$RUNNER_TEMP/gatto-profile.plist"
+          security find-identity -v -p codesigning "$KC" > "$RUNNER_TEMP/gatto-identities.txt"
+          export BUNDLE_ID="com.aivevia.gattogiudice" PROFILE_FILE="$RUNNER_TEMP/gatto.mobileprovision" PROFILE_PLIST="$RUNNER_TEMP/gatto-profile.plist" IDENTITIES_FILE="$RUNNER_TEMP/gatto-identities.txt" CERT_HASH_FILE="$RUNNER_TEMP/gatto-cert-hash.txt"
+          python3 - <<'PY'
+          import os, re, hashlib, plistlib, subprocess, datetime, pathlib
+          ids=pathlib.Path(os.environ['IDENTITIES_FILE']).read_text()
+          available=set(re.findall(r'([A-Fa-f0-9]{40})\s+"(?:Apple Distribution|iPhone Distribution)[^"]*"',ids))
+          if not available: raise SystemExit('::error::Nessuna identità di distribuzione con chiave privata')
+          pathlib.Path(os.environ['CERT_HASH_FILE']).write_text('\n'.join(sorted(x.upper() for x in available)))
+          PY
+          cat > "$RUNNER_TEMP/gatto-profile-check.py" <<'PY'
+          import os, hashlib, plistlib, subprocess, datetime, pathlib, sys
+          try:
+              with open(os.environ['PROFILE_PLIST'],'wb') as out:
+                  subprocess.run(['security','cms','-D','-i',os.environ['PROFILE_FILE']],stdout=out,stderr=subprocess.DEVNULL,check=True)
+              with open(os.environ['PROFILE_PLIST'],'rb') as f: p=plistlib.load(f)
+              ent=p['Entitlements']
+              now=datetime.datetime.now(datetime.timezone.utc)
+              exp=p['ExpirationDate']
+              if exp.tzinfo is None: exp=exp.replace(tzinfo=datetime.timezone.utc)
+              assert exp>now and not p.get('ProvisionedDevices') and not p.get('ProvisionsAllDevices') and not ent.get('get-task-allow'), 'tipo/scadenza'
+              assert ent['application-identifier']==p['TeamIdentifier'][0]+'.'+os.environ['BUNDLE_ID'], 'bundle/team'
+              hashes=set(pathlib.Path(os.environ['CERT_HASH_FILE']).read_text().splitlines())
+              match=sorted(hashes.intersection(hashlib.sha1(x).hexdigest().upper() for x in p['DeveloperCertificates']))
+              assert match, 'certificato diverso'
+              pathlib.Path(os.environ['CERT_HASH_FILE']+'.selected').write_text(match[0])
+              print('Profilo App Store verificato: bundle, scadenza, team e certificato corrispondono.')
+          except Exception as e:
+              print('Profilo locale non compatibile: '+(str(e) if isinstance(e,AssertionError) else 'lettura profilo non riuscita'))
+              sys.exit(1)
+          PY
+          if ! python3 "$RUNNER_TEMP/gatto-profile-check.py"; then
+            echo "Ricerca profilo compatibile tramite API Apple."
+            ruby <<'RUBY'
+          require 'openssl'
+          require 'base64'
+          require 'json'
+          require 'net/http'
+          require 'uri'
+          require 'time'
+          def b64(s); Base64.urlsafe_encode64(s,padding:false); end
+          begin
+            key=OpenSSL::PKey.read(Base64.strict_decode64(ENV.fetch('ASC_KEY')))
+            now=Time.now.to_i
+            unsigned=b64(JSON.generate({alg:'ES256',kid:ENV.fetch('ASC_ID'),typ:'JWT'}))+'.'+b64(JSON.generate({iss:ENV.fetch('ASC_ISSUER'),iat:now,exp:now+600,aud:'appstoreconnect-v1'}))
+            der=key.sign(OpenSSL::Digest::SHA256.new,unsigned)
+            raw=OpenSSL::ASN1.decode(der).value.map{|n| n.value.to_s(2).rjust(32,"\x00")}.join
+            token=unsigned+'.'+b64(raw)
+            request=lambda do |url,body=nil|
+              raise 'host API non valido' unless url.scheme=='https' && url.host=='api.appstoreconnect.apple.com'
+              req=body ? Net::HTTP::Post.new(url) : Net::HTTP::Get.new(url)
+              req['Authorization']="Bearer #{token}"
+              if body; req['Content-Type']='application/json'; req.body=JSON.generate(body); end
+              response=Net::HTTP.start(url.host,url.port,use_ssl:true,open_timeout:20,read_timeout:40){|http|http.request(req)}
+              raise "API Apple HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+              JSON.parse(response.body)
+            end
+            list=lambda do |path,params={}|
+              url=URI('https://api.appstoreconnect.apple.com'+path)
+              url.query=URI.encode_www_form(params) unless params.empty?
+              out=[]
+              loop do
+                page=request.call(url)
+                out.concat(page.fetch('data'))
+                link=page.dig('links','next')
+                break if !link || link.empty?
+                url=URI(link)
+              end
+              out
+            end
+            bundle=ENV.fetch('BUNDLE_ID')
+            ids=list.call('/v1/bundleIds',{'filter[identifier]'=>bundle,'limit'=>'100'})
+            raise 'Bundle ID Apple non univoco' unless ids.length==1
+            bid=ids.first.fetch('id')
+            fingerprints=File.readlines(ENV.fetch('CERT_HASH_FILE'),chomp:true)
+            certs=list.call('/v1/certificates',{'limit'=>'100'})
+            match=certs.select do |x|
+              a=x.fetch('attributes')
+              next false unless a['certificateContent'] && %w[DISTRIBUTION IOS_DISTRIBUTION].include?(a['certificateType'])
+              fingerprints.include?(OpenSSL::Digest::SHA1.hexdigest(Base64.decode64(a['certificateContent'])).upcase) && Time.parse(a['expirationDate'])>Time.now
+            end
+            raise 'Nessun certificato originale del portachiavi trovato su Apple' if match.empty?
+            profiles=list.call("/v1/bundleIds/#{bid}/profiles",{'limit'=>'100'})
+            profiles=profiles.select{|p| a=p.fetch('attributes'); a['profileType']=='IOS_APP_STORE' && a['profileState']=='ACTIVE' && a['profileContent'] && Time.parse(a['expirationDate'])>Time.now}
+            chosen=profiles.find do |p|
+              certids=list.call("/v1/profiles/#{p.fetch('id')}/certificates",{'limit'=>'100'}).map{|x|x.fetch('id')}
+              !(certids & match.map{|x|x.fetch('id')}).empty?
+            end
+            unless chosen
+              body={data:{type:'profiles',attributes:{name:"#{bundle}-GitHub-#{Time.now.utc.strftime('%Y%m%d%H%M%S')}",profileType:'IOS_APP_STORE'},relationships:{bundleId:{data:{type:'bundleIds',id:bid}},certificates:{data:[{type:'certificates',id:match.first.fetch('id')}]}}}}
+              chosen=request.call(URI('https://api.appstoreconnect.apple.com/v1/profiles'),body).fetch('data')
+              puts 'Creato un profilo App Store associato al certificato originale; nessun certificato revocato o creato.'
+            else
+              puts 'Recuperato profilo App Store compatibile già presente su Apple.'
+            end
+            if !chosen.dig('attributes','profileContent')
+              chosen=request.call(URI("https://api.appstoreconnect.apple.com/v1/profiles/#{chosen.fetch('id')}")).fetch('data')
+            end
+            File.binwrite(ENV.fetch('PROFILE_FILE'),Base64.decode64(chosen.fetch('attributes').fetch('profileContent')))
+          rescue => e
+            abort "Errore recupero profilo: #{e.class}: #{e.message.gsub(/[^a-zA-Z0-9 .:_-]/,'')}"
+          end
+          RUBY
+            python3 "$RUNNER_TEMP/gatto-profile-check.py"
+          fi
+          CERT_HASH="$(cat "$CERT_HASH_FILE.selected")"
+          export CERT_HASH
           TEAM="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/gatto-profile.plist")"
           UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/gatto-profile.plist")"
           APPID="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/gatto-profile.plist")"
@@ -169,20 +276,28 @@ jobs:
           ruby -rxcodeproj -e '
             p = Xcodeproj::Project.open("ios/Runner.xcodeproj")
             target = p.targets.find { |t| t.name == "Runner" } or abort "Runner mancante"
-            cfg = target.build_configurations.find { |c| c.name == "Release" } or abort "Release mancante"
-            s = cfg.build_settings
-            s["DEVELOPMENT_TEAM"] = ENV.fetch("TEAM")
-            s["CODE_SIGN_STYLE"] = "Manual"
-            s["CODE_SIGN_IDENTITY"] = "Apple Distribution"
-            s["CODE_SIGN_IDENTITY[sdk=iphoneos*]"] = "Apple Distribution"
-            s["PROVISIONING_PROFILE_SPECIFIER"] = ENV.fetch("PROFILE_NAME")
-            s.delete("PROVISIONING_PROFILE")
+            target.build_configurations.each do |cfg|
+              next if cfg.name == "Debug"
+              s = cfg.build_settings
+              s["DEVELOPMENT_TEAM"] = ENV.fetch("TEAM")
+              s["CODE_SIGN_STYLE"] = "Manual"
+              s["CODE_SIGN_IDENTITY"] = ENV.fetch("CERT_HASH")
+              s["CODE_SIGN_IDENTITY[sdk=iphoneos*]"] = ENV.fetch("CERT_HASH")
+              s["PROVISIONING_PROFILE_SPECIFIER"] = ENV.fetch("PROFILE_NAME")
+              s["PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]"] = ENV.fetch("PROFILE_NAME")
+              s.delete("PROVISIONING_PROFILE")
+              s.delete("PROVISIONING_PROFILE[sdk=iphoneos*]")
+            end
+            attrs=p.root_object.attributes["TargetAttributes"] ||= {}
+            attrs[target.uuid] ||= {}
+            attrs[target.uuid]["ProvisioningStyle"]="Manual"
+            attrs[target.uuid]["DevelopmentTeam"]=ENV.fetch("TEAM")
             p.save
           '
           python3 - <<'PY'
           import os, plistlib
           with open(os.path.join(os.environ['RUNNER_TEMP'], 'gatto-export.plist'), 'wb') as f:
-              plistlib.dump({'method': 'app-store-connect', 'teamID': os.environ['TEAM'], 'signingStyle': 'manual', 'signingCertificate': 'Apple Distribution', 'provisioningProfiles': {'com.aivevia.gattogiudice': os.environ['UUID']}, 'manageAppVersionAndBuildNumber': False}, f)
+              plistlib.dump({'method': 'app-store-connect', 'teamID': os.environ['TEAM'], 'signingStyle': 'manual', 'signingCertificate': os.environ['CERT_HASH'], 'provisioningProfiles': {'com.aivevia.gattogiudice': os.environ['UUID']}, 'manageAppVersionAndBuildNumber': False}, f)
           PY
           if ! flutter build ipa --release --build-name="$VERSION" --build-number="$BUILD" --export-options-plist="$RUNNER_TEMP/gatto-export.plist" > "$RUNNER_TEMP/gatto-build.log" 2>&1; then
             python3 - <<'PY'
@@ -202,6 +317,14 @@ jobs:
             ('Export IPA: archiviazione riuscita ma export fallito',r'error: exportArchive|exportArchive:|Encountered error while creating the IPA|Error exporting'),
             ('Xcode: archiviazione non riuscita',r'ARCHIVE FAILED|Error (?:building|archiving) for device|Failed to build iOS app'),
           ]
+          for line in log.splitlines():
+              if re.search(r'No profiles for|requires a provisioning profile|provisioning profile.*(?:doesn.t|does not|expired|not found|not match)|No matching provisioning profiles',line,re.I):
+                  match=re.search(r"\(in target '([^']+)' from project '([^']+)'\)",line)
+                  if match:
+                      print('::error::Target firma: '+('Runner' if match.group(1)=='Runner' else 'dipendenza/altro target')+'; progetto '+('Runner' if match.group(2)=='Runner' else 'dipendenza'))
+                  if re.search(r'doesn.t include|does not include',line,re.I): print('::error::Profilo non include certificato o entitlement richiesto')
+                  if re.search(r'requires a provisioning profile',line,re.I): print('::error::Target senza profilo selezionato')
+                  if re.search(r'No profiles for',line,re.I): print('::error::Xcode non trova profilo per il bundle')
           hits=[name for name,pattern in checks if re.search(pattern,log,re.I)]
           for name in hits: print('::error::'+name)
           print('::error::Build IPA fallita; '+('categorie diagnostiche sopra' if hits else 'causa non riconosciuta dai controlli sicuri')+'. Nessun sorgente o segreto pubblicato.')
@@ -240,4 +363,5 @@ jobs:
           fi
           if [[ -n "$ASC_ID" ]]; then rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_ID}.p8"; fi
           rm -f "$RUNNER_TEMP"/gatto.{p12,mobileprovision} "$RUNNER_TEMP"/gatto-{profile,export}.plist "$RUNNER_TEMP"/gatto-*.log
+          rm -f "$RUNNER_TEMP/gatto-identities.txt" "$RUNNER_TEMP/gatto-cert-hash.txt" "$RUNNER_TEMP/gatto-cert-hash.txt.selected" "$RUNNER_TEMP/gatto-profile-check.py"
           rm -rf "$GITHUB_WORKSPACE/source"
