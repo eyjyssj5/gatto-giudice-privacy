@@ -98,7 +98,7 @@ jobs:
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=(nums.map { |v| v.split('.').first.to_i }.max || 0)+1
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,10003].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione Gatto Giudice: #{version} (#{build})"
           rescue => e
@@ -346,7 +346,30 @@ jobs:
           printf '%s' "$ASC_KEY" | base64 -D > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_ID}.p8"
           IPA="$(find build/ios/ipa -type f -name '*.ipa' -print -quit)"
           test -s "$IPA"
-          if ! xcrun altool --upload-app -t ios -f "$IPA" --apiKey "$ASC_ID" --apiIssuer "$ASC_ISSUER" > "$RUNNER_TEMP/gatto-upload.log" 2>&1; then echo '::error::Upload Apple non riuscito.'; exit 1; fi
+          if ! xcrun altool --upload-app -t ios -f "$IPA" --apiKey "$ASC_ID" --apiIssuer "$ASC_ISSUER" > "$RUNNER_TEMP/gatto-upload.log" 2>&1; then
+            python3 - <<'PY'
+          import os,re
+          from pathlib import Path
+          log=Path(os.environ['RUNNER_TEMP'],'gatto-upload.log').read_text(errors='replace')
+          checks=[
+            ('Numero build duplicato o inferiore',r'CFBundleVersion|Redundant Binary Upload|build number|bundle version'),
+            ('Versione App Store non accettata',r'CFBundleShortVersionString|pre-release train|version.*closed|version.*higher'),
+            ('Autenticazione o permessi Apple',r'authentication|unauthorized|forbidden|not authorized|API key|401|403'),
+            ('Entitlements o firma',r'entitlement|provisioning profile|code signing|signature'),
+            ('Icona o asset',r'app icon|asset catalog|missing.*icon'),
+            ('Privacy o Info.plist',r'privacy manifest|purpose string|Info.plist|usage description'),
+            ('SDK o architettura',r'SDK version|architecture|minimum OS'),
+            ('App o accordi mancanti',r'no suitable application|no application record|agreement|contract'),
+            ('Connessione Apple',r'timed out|network|connection|service unavailable'),
+          ]
+          for label,pat in checks:
+              if re.search(pat,log,re.I): print('::error::'+label)
+          for code in sorted(set(re.findall(r'ITMS-\d{5}|STATE_ERROR\.[A-Z0-9_.]+',log))):
+              print('::error::Codice Apple: '+code)
+          PY
+            echo '::error::Upload Apple non riuscito; dettaglio sensibile non pubblicato.'
+            exit 1
+          fi
           echo "Upload IPA accettato da Apple; elaborazione TestFlight da verificare. Nessun invio ad App Review." >> "$GITHUB_STEP_SUMMARY"
       - name: Pulizia materiale di firma e sorgenti
         if: always()
