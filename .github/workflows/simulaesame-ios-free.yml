@@ -98,7 +98,7 @@ jobs:
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032332].max
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032333].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione SimulaEsame: #{version} (#{build})"
           rescue => e
@@ -109,7 +109,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: eyjyssj5/simulaesame-AIVEVIA
-          ref: 8520b4d2ca338cf08613cf5eb44d8bb1175193ab
+          ref: 0b2e51b51b64fe34d172e95e63c8f2c1636447
           ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
           persist-credentials: false
           path: source
