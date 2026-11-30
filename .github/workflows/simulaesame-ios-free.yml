@@ -108,7 +108,7 @@ jobs:
       - name: Checkout privato senza persistenza delle credenziali
         uses: actions/checkout@v4
         with:
-          repository: eyjyssj5/simula-giudice
+          repository: eyjyssj5/simulaesame-AIVEVIA
           ref: 8520b4d2ca338cf08613cf5eb44d8bb1175193ab
           ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
           persist-credentials: false
