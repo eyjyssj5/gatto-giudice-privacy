@@ -18,7 +18,7 @@ jobs:
       - name: Verifica accesso privato e configurazione Apple
         shell: bash
         env:
-          SOURCE_TOKEN: ${{ secrets.GATTO_SOURCE_READ_TOKEN }}
+          SOURCE_SSH_KEY: ${{ secrets.GATTO_SOURCE_DEPLOY_KEY }}
           P12: ${{ secrets.GATTO_IOS_CERTIFICATE_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.GATTO_IOS_CERTIFICATE_PASSWORD }}
           PROFILE: ${{ secrets.GATTO_IOS_PROFILE_BASE64 }}
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in SOURCE_TOKEN P12 P12_PASSWORD PROFILE ASC_ID ASC_ISSUER ASC_KEY VERSION BUILD; do
+          for name in SOURCE_SSH_KEY P12 P12_PASSWORD PROFILE ASC_ID ASC_ISSUER ASC_KEY VERSION BUILD; do
             if [[ -z "${!name}" ]]; then
               echo "::error::Configurazione mancante: $name"
               missing=1
@@ -43,7 +43,7 @@ jobs:
         with:
           repository: eyjyssj5/gatto-giudice
           ref: c75e70c61800b966ddfc2a67a0acdc5ddfb2458b
-          token: ${{ secrets.GATTO_SOURCE_READ_TOKEN }}
+          ssh-key: ${{ secrets.GATTO_SOURCE_DEPLOY_KEY }}
           persist-credentials: false
           path: source
       - name: Verifica SDK
@@ -78,6 +78,7 @@ jobs:
           umask 077
           KC="$RUNNER_TEMP/gatto-signing.keychain-db"
           KCPW="$(openssl rand -hex 32)"
+          echo "::add-mask::$KCPW"
           printf '%s' "$P12" | base64 -D > "$RUNNER_TEMP/gatto.p12"
           printf '%s' "$PROFILE" | base64 -D > "$RUNNER_TEMP/gatto.mobileprovision"
           security create-keychain -p "$KCPW" "$KC"
