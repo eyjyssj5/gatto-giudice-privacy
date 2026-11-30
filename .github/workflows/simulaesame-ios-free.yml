@@ -98,7 +98,7 @@ jobs:
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032333].max
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032334].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione SimulaEsame: #{version} (#{build})"
           rescue => e
@@ -121,6 +121,7 @@ jobs:
           git rev-parse --verify HEAD >/dev/null
           grep -Fq 'SK2Transaction.unfinishedTransactions()' flutter_app/lib/play_store.dart
           grep -Fq 'in_app_purchase_storekit: 0.4.17' flutter_app/pubspec.yaml
+          grep -Fq 'on SignupRateLimited' flutter_app/lib/access_gate.dart
       - name: Verifica SDK
         run: |
           xcodebuild -version
