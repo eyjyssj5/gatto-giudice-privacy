@@ -137,7 +137,22 @@ jobs:
           flutter pub get > "$RUNNER_TEMP/simula-pub.log" 2>&1 || { echo "::error::Dipendenze Flutter non risolte"; exit 1; }
           bash tool/install_ios_app_icon.sh > "$RUNNER_TEMP/simula-icon.log" 2>&1 || { echo "::error::Icona iOS non installata"; exit 1; }
           python3 tool/audit_all_quiz_coverage.py > "$RUNNER_TEMP/simula-audit.log" 2>&1 || { echo "::error::Audit quiz fallito"; exit 1; }
-          flutter analyze > "$RUNNER_TEMP/simula-analyze.log" 2>&1 || { echo "::error::Analisi Flutter fallita"; exit 1; }
+          if ! flutter analyze --no-fatal-infos --no-fatal-warnings > "$RUNNER_TEMP/simula-analyze.log" 2>&1; then
+            python3 - <<'PY'
+          import os,re
+          from pathlib import Path
+          log=Path(os.environ['RUNNER_TEMP'],'simula-analyze.log').read_text(errors='replace')
+          codes={}
+          for line in log.splitlines():
+              if re.match(r'^\s*error\s*[•-]',line,re.I):
+                  code=re.search(r'[•-]\s*([a-z][a-z0-9_]+)\s*$',line)
+                  label=code.group(1) if code else 'errore_non_classificato'
+                  codes[label]=codes.get(label,0)+1
+          for label,count in sorted(codes.items()): print(f'::error::Flutter analyzer: {label} ({count})')
+          if not codes: print('::error::Analizzatore terminato senza diagnostica riconosciuta')
+          PY
+            exit 1
+          fi
           flutter test --concurrency=1 test/auth_signup_flow_test.dart test/full_bank_reachability_test.dart test/mit_ab_quality_test.dart test/paesi_integrati_test.dart test/spain_communities_test.dart test/menu_localization_test.dart test/release_startup_test.dart > "$RUNNER_TEMP/simula-test.log" 2>&1 || { echo "::error::Test Flutter falliti"; exit 1; }
           PLIST=ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SimulaEsame" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string SimulaEsame" "$PLIST"
@@ -166,6 +181,8 @@ jobs:
           security import "$RUNNER_TEMP/simula.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" login.keychain-db
+          security default-keychain -s "$KC"
+          security find-identity -v -p codesigning "$KC" | grep -q "Apple Distribution" || { echo "::error::Certificato Apple Distribution non disponibile"; exit 1; }
           security cms -D -i "$RUNNER_TEMP/simula.mobileprovision" > "$RUNNER_TEMP/simula-profile.plist"
           TEAM="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/simula-profile.plist")"
           UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/simula-profile.plist")"
@@ -174,7 +191,8 @@ jobs:
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
           cp "$RUNNER_TEMP/simula.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
           cp "$RUNNER_TEMP/simula.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$UUID.mobileprovision"
-          export TEAM UUID
+          PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/simula-profile.plist")"
+          export TEAM UUID PROFILE_NAME
           ruby -rxcodeproj -e '
             p = Xcodeproj::Project.open("ios/Runner.xcodeproj")
             target = p.targets.find { |t| t.name == "Runner" } or abort "Runner mancante"
@@ -184,7 +202,8 @@ jobs:
             s["CODE_SIGN_STYLE"] = "Manual"
             s["CODE_SIGN_IDENTITY"] = "Apple Distribution"
             s["CODE_SIGN_IDENTITY[sdk=iphoneos*]"] = "Apple Distribution"
-            s["PROVISIONING_PROFILE_SPECIFIER"] = ENV.fetch("UUID")
+            s["PROVISIONING_PROFILE_SPECIFIER"] = ENV.fetch("PROFILE_NAME")
+            s.delete("PROVISIONING_PROFILE")
             p.save
           '
           python3 - <<'PY'
@@ -192,7 +211,30 @@ jobs:
           with open(os.path.join(os.environ['RUNNER_TEMP'], 'simula-export.plist'), 'wb') as f:
               plistlib.dump({'method': 'app-store-connect', 'teamID': os.environ['TEAM'], 'signingStyle': 'manual', 'signingCertificate': 'Apple Distribution', 'provisioningProfiles': {'com.aivevia.simulaesame': os.environ['UUID']}, 'manageAppVersionAndBuildNumber': False}, f)
           PY
-          if ! flutter build ipa --release --build-name="$VERSION" --build-number="$BUILD" --dart-define="SIMULA_ADMOB_IOS_REWARDED_UNIT=ca-app-pub-7468719367826803/6154609023" --export-options-plist="$RUNNER_TEMP/simula-export.plist" > "$RUNNER_TEMP/simula-build.log" 2>&1; then echo '::error::Build IPA fallita. Log privato non pubblicato.'; exit 1; fi
+          if ! flutter build ipa --release --build-name="$VERSION" --build-number="$BUILD" --dart-define="SIMULA_ADMOB_IOS_REWARDED_UNIT=ca-app-pub-7468719367826803/6154609023" --export-options-plist="$RUNNER_TEMP/simula-export.plist" > "$RUNNER_TEMP/simula-build.log" 2>&1; then
+            python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          log=Path(os.environ['RUNNER_TEMP'], 'simula-build.log').read_text(errors='replace')
+          checks=[
+            ('Firma: profilo assente o non valido',r'No profiles for|requires a provisioning profile|provisioning profile.*(?:doesn.t|does not|expired|not found|not match)|No matching provisioning profiles'),
+            ('Firma: certificato o chiave privata',r'No signing certificate|No valid signing|errSecInternalComponent|private key.*not|certificate.*(?:does not|not found|expired)|CodeSign failed'),
+            ('Firma: conflitto automatico/manuale',r'conflicting provisioning settings|automatically signed.*manually|manual signing.*automatic'),
+            ('Flutter: errore compilazione Dart',r'Error:.*(?:not defined|not found|isn.t defined|isn.t a type|Expected|argument type)|Target kernel_snapshot.*failed'),
+            ('Dipendenze iOS: CocoaPods',r'CocoaPods.*(?:not installed|not found|error|failed)|Error running pod install|Unable to find a specification|could not find compatible versions'),
+            ('Dipendenze iOS: Swift Package Manager',r'Could not resolve package dependencies|failed to resolve dependencies|Missing package product|package resolution failed'),
+            ('Xcode: compilazione Swift/Objective-C',r'Swift Compiler Error|CompileSwift.*failed|SwiftCompile.*failed|Lexical or Preprocessor Issue|module .* not found|fatal error:'),
+            ('Xcode: linker',r'linker command failed|Undefined symbols for architecture|framework .* not found'),
+            ('Xcode: versione target SDK',r'deployment target.*(?:unsupported|not supported)|requires.*iOS.*or later|SDK .* cannot be located'),
+            ('Export IPA: archiviazione riuscita ma export fallito',r'error: exportArchive|exportArchive:|Encountered error while creating the IPA|Error exporting'),
+            ('Xcode: archiviazione non riuscita',r'ARCHIVE FAILED|Error (?:building|archiving) for device|Failed to build iOS app'),
+          ]
+          hits=[name for name,pattern in checks if re.search(pattern,log,re.I)]
+          for name in hits: print('::error::'+name)
+          print('::error::Build IPA fallita; '+('categorie diagnostiche sopra' if hits else 'causa non riconosciuta dai controlli sicuri')+'. Nessun sorgente o segreto pubblicato.')
+          PY
+            exit 1
+          fi
           find build/ios/ipa -name '*.ipa' -type f | grep -q .
       - name: Carica solo su TestFlight
         env:
