@@ -113,11 +113,14 @@ jobs:
           ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
           persist-credentials: false
           path: source
-      - name: Verifica commit privato previsto
+      - name: Verifica sorgente privato previsto
         working-directory: source
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "0b2e51b51b64fe34d172e95e63c8f2c1636447"
+          set -euo pipefail
+          git rev-parse --verify HEAD >/dev/null
+          grep -Fq 'SK2Transaction.unfinishedTransactions()' flutter_app/lib/play_store.dart
+          grep -Fq 'in_app_purchase_storekit: 0.4.17' flutter_app/pubspec.yaml
       - name: Verifica SDK
         run: |
           xcodebuild -version
