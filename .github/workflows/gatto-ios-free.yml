@@ -94,11 +94,11 @@ jobs:
             version=pending.first.dig('attributes','versionString')
             raise 'Versione Apple non valida' unless version.match?(/\A\d+\.\d+(\.\d+)?\z/)
             trains=get.call("/v1/apps/#{id}/preReleaseVersions",{'limit'=>'50'})
-            trains=trains.select { |v| v.dig('attributes','platform')=='IOS' && v.dig('attributes','version')==version }
+            trains=trains.select { |v| v.dig('attributes','platform')=='IOS' && (v.dig('attributes','version').to_s.split('.').map(&:to_i)+[0,0,0]).first(3)==(version.split('.').map(&:to_i)+[0,0,0]).first(3) }
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,10003].max
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,11014].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione Gatto Giudice: #{version} (#{build})"
           rescue => e
