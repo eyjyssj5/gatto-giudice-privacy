@@ -35,13 +35,40 @@ jobs:
             fi
           done
           [[ "$missing" == 0 ]] || exit 1
+      - name: Checkout privato senza persistenza delle credenziali
+        uses: actions/checkout@v4
+        with:
+          repository: eyjyssj5/simulaesame-AIVEVIA
+          ref: refs/heads/feature/simulaesame-droni-500-20261201
+          ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          path: source
+      - name: Verifica sorgente privato previsto
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse --verify HEAD >/dev/null
+          grep -Fq 'SK2Transaction.unfinishedTransactions()' flutter_app/lib/play_store.dart
+          grep -Fq 'in_app_purchase_storekit: 0.4.17' flutter_app/pubspec.yaml
+          grep -Fq 'on SignupRateLimited' flutter_app/lib/access_gate.dart
+          grep -Fq '_completePasswordRecovery' flutter_app/lib/access_gate.dart
+          grep -Fq 'featuredDrones' flutter_app/lib/category_gallery.dart
+          python3 -c 'import json; from pathlib import Path; files=[Path("flutter_app/assets/data/banks") / n for n in ("aivevia_droni_a1a3_v114.json", "aivevia_droni_a2_v114.json")]; assert all(len(json.loads(p.read_text(encoding="utf-8"))) == 500 for p in files)'
+          python3 -c 'import json,pathlib; p=pathlib.Path("flutter_app/assets/data/banks"); files=[p/"aivevia_droni_a1a3_v114.json",p/"aivevia_droni_a2_v114.json"]; data=[json.loads(f.read_text()) for f in files]; assert all(len(bank)==len({q["id"] for q in bank})==len({q["text"].strip().casefold() for q in bank})==500 for bank in data), "Banche droni incomplete o duplicate"; print("Banche droni: 500 A1/A3 + 500 A2")'
+      - name: Inventario quiz sotto 300 domande
+        working-directory: source/flutter_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tool/quiz_minimum_inventory.py
       - name: Seleziona versione e numero build direttamente da Apple
         id: version
         env:
           ASC_ID: ${{ secrets.GATTO_ASC_KEY_ID }}
           ASC_ISSUER: ${{ secrets.GATTO_ASC_ISSUER_ID }}
           ASC_KEY: ${{ secrets.GATTO_ASC_PRIVATE_KEY_BASE64 }}
-          REQUESTED_VERSION: '1.0'
+          REQUESTED_VERSION: '1.0.1'
         shell: bash
         run: |
           set -euo pipefail
@@ -85,45 +112,23 @@ jobs:
             apps=get.call('/v1/apps',{'filter[bundleId]'=>'com.aivevia.simulaesame','limit'=>'50'})
             raise 'App SimulaEsame non identificata univocamente' unless apps.size==1
             id=apps.first.fetch('id')
+            # TestFlight-only build: do not create or alter any App Store submission.
+            version=ENV.fetch('REQUESTED_VERSION').strip
+            raise 'Versione beta non valida' unless version.match?(/\A\d+\.\d+\.\d+\z/)
             versions=get.call("/v1/apps/#{id}/appStoreVersions",{'filter[platform]'=>'IOS','limit'=>'50'})
-            eligible=%w[PREPARE_FOR_SUBMISSION READY_FOR_REVIEW WAITING_FOR_REVIEW IN_REVIEW REJECTED METADATA_REJECTED DEVELOPER_REJECTED INVALID_BINARY WAITING_FOR_EXPORT_COMPLIANCE]
-            pending=versions.select { |v| eligible.include?(v.dig('attributes','appStoreState')) }
-            requested=ENV.fetch('REQUESTED_VERSION','').strip
-            pending=pending.select { |v| v.dig('attributes','versionString')==requested } unless requested.empty?
-            raise 'Versione App Store in lavorazione non univoca: impostare SIMULA_IOS_VERSION' unless pending.size==1
-            version=pending.first.dig('attributes','versionString')
-            raise 'Versione Apple non valida' unless version.match?(/\A\d+\.\d+(\.\d+)?\z/)
+            versions.each { |x| puts "Versione Store: #{x.dig('attributes','versionString')} - #{x.dig('attributes','appStoreState')}" }
             trains=get.call("/v1/apps/#{id}/preReleaseVersions",{'limit'=>'50'})
-            trains=trains.select { |v| v.dig('attributes','platform')=='IOS' && v.dig('attributes','version')==version }
+            trains=trains.select { |x| x.dig('attributes','platform')=='IOS' }
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032335].max
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032336].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione SimulaEsame: #{version} (#{build})"
           rescue => e
             abort "Impossibile determinare versione/build da Apple: #{e.class}: #{e.message.gsub(/[^a-zA-Z0-9 .:_-]/,'')}"
           end
           RUBY
-      - name: Checkout privato senza persistenza delle credenziali
-        uses: actions/checkout@v4
-        with:
-          repository: eyjyssj5/simulaesame-AIVEVIA
-          ref: refs/heads/feature/simulaesame-droni-500-20261201
-          ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
-          persist-credentials: false
-          path: source
-      - name: Verifica sorgente privato previsto
-        working-directory: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          git rev-parse --verify HEAD >/dev/null
-          grep -Fq 'SK2Transaction.unfinishedTransactions()' flutter_app/lib/play_store.dart
-          grep -Fq 'in_app_purchase_storekit: 0.4.17' flutter_app/pubspec.yaml
-          grep -Fq 'on SignupRateLimited' flutter_app/lib/access_gate.dart
-          python3 -c 'import json; from pathlib import Path; files=[Path("flutter_app/assets/data/banks") / n for n in ("aivevia_droni_a1a3_v114.json", "aivevia_droni_a2_v114.json")]; assert all(len(json.loads(p.read_text(encoding="utf-8"))) == 500 for p in files)'
-          python3 -c 'import json,pathlib; p=pathlib.Path("flutter_app/assets/data/banks"); files=[p/"aivevia_droni_a1a3_v114.json",p/"aivevia_droni_a2_v114.json"]; data=[json.loads(f.read_text()) for f in files]; assert all(len(bank)==len({q["id"] for q in bank})==len({q["text"].strip().casefold() for q in bank})==500 for bank in data), "Banche droni incomplete o duplicate"; print("Banche droni: 500 A1/A3 + 500 A2")'
       - name: Verifica SDK
         run: |
           xcodebuild -version
