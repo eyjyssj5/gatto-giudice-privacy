@@ -57,6 +57,13 @@ jobs:
           grep -Fq 'examDestination(repo, category)' flutter_app/lib/main.dart
           python3 -c 'import json; from pathlib import Path; files=[Path("flutter_app/assets/data/banks") / n for n in ("aivevia_droni_a1a3_v114.json", "aivevia_droni_a2_v114.json")]; assert all(len(json.loads(p.read_text(encoding="utf-8"))) == 500 for p in files)'
           python3 -c 'import json,pathlib; p=pathlib.Path("flutter_app/assets/data/banks"); files=[p/"aivevia_droni_a1a3_v114.json",p/"aivevia_droni_a2_v114.json"]; data=[json.loads(f.read_text()) for f in files]; assert all(len(bank)==len({q["id"] for q in bank})==len({q["text"].strip().casefold() for q in bank})==500 for bank in data), "Banche droni incomplete o duplicate"; print("Banche droni: 500 A1/A3 + 500 A2")'
+      - name: Rimuovi quesiti estranei alla materia prima della compilazione
+        working-directory: source/flutter_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tool/remove_offtopic_quizzes.py
+          python3 tool/audit_all_quiz_coverage.py
       - name: Inventario quiz sotto 300 domande
         working-directory: source/flutter_app
         shell: bash
@@ -123,7 +130,7 @@ jobs:
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032337].max
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032338].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione SimulaEsame: #{version} (#{build})"
           rescue => e
