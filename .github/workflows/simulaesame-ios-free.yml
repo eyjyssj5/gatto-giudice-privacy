@@ -54,6 +54,7 @@ jobs:
           grep -Fq 'on SignupRateLimited' flutter_app/lib/access_gate.dart
           grep -Fq '_completePasswordRecovery' flutter_app/lib/access_gate.dart
           grep -Fq 'featuredDrones' flutter_app/lib/category_gallery.dart
+          grep -Fq 'examDestination(repo, category)' flutter_app/lib/main.dart
           python3 -c 'import json; from pathlib import Path; files=[Path("flutter_app/assets/data/banks") / n for n in ("aivevia_droni_a1a3_v114.json", "aivevia_droni_a2_v114.json")]; assert all(len(json.loads(p.read_text(encoding="utf-8"))) == 500 for p in files)'
           python3 -c 'import json,pathlib; p=pathlib.Path("flutter_app/assets/data/banks"); files=[p/"aivevia_droni_a1a3_v114.json",p/"aivevia_droni_a2_v114.json"]; data=[json.loads(f.read_text()) for f in files]; assert all(len(bank)==len({q["id"] for q in bank})==len({q["text"].strip().casefold() for q in bank})==500 for bank in data), "Banche droni incomplete o duplicate"; print("Banche droni: 500 A1/A3 + 500 A2")'
       - name: Inventario quiz sotto 300 domande
@@ -122,7 +123,7 @@ jobs:
             builds=trains.flat_map { |v| get.call("/v1/preReleaseVersions/#{v.fetch('id')}/builds",{'limit'=>'100'}) }
             nums=builds.map { |v| v.dig('attributes','version') }
             raise 'Numero build precedente non numerico' unless nums.all? { |v| v && v.match?(/\A\d+(\.\d+){0,2}\z/) }
-            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032336].max
+            build=[(nums.map { |v| v.split('.').first.to_i }.max || 0)+1,1032337].max
             File.open(ENV.fetch('GITHUB_OUTPUT'),'a') { |io| io.puts "version=#{version}","build=#{build}" }
             puts "Versione SimulaEsame: #{version} (#{build})"
           rescue => e
@@ -169,7 +170,7 @@ jobs:
           PY
             exit 1
           fi
-          flutter test --concurrency=1 test/auth_signup_flow_test.dart test/full_bank_reachability_test.dart test/mit_ab_quality_test.dart test/paesi_integrati_test.dart test/spain_communities_test.dart test/menu_localization_test.dart test/release_startup_test.dart > "$RUNNER_TEMP/simula-test.log" 2>&1 || { echo "::error::Test Flutter falliti"; exit 1; }
+          flutter test --concurrency=1 test/exam_navigation_test.dart test/auth_signup_flow_test.dart test/full_bank_reachability_test.dart test/mit_ab_quality_test.dart test/paesi_integrati_test.dart test/spain_communities_test.dart test/menu_localization_test.dart test/release_startup_test.dart > "$RUNNER_TEMP/simula-test.log" 2>&1 || { echo "::error::Test Flutter falliti"; exit 1; }
           PLIST=ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SimulaEsame" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string SimulaEsame" "$PLIST"
           /usr/libexec/PlistBuddy -c "Set :GADApplicationIdentifier ca-app-pub-7468719367826803~4171325973" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :GADApplicationIdentifier string ca-app-pub-7468719367826803~4171325973" "$PLIST"
