@@ -8,10 +8,48 @@ permissions:
   contents: read
 concurrency:
   group: simulaesame-ios-testflight
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
-  ios:
+  content_audit:
+    name: Solo controllo contenuti e navigazione - nessuna build
     if: github.ref == 'refs/heads/ci/simulaesame-ios-droni-20261201'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout privato in sola lettura
+        uses: actions/checkout@v4
+        with:
+          repository: eyjyssj5/simulaesame-AIVEVIA
+          ref: refs/heads/feature/simulaesame-droni-500-20261201
+          ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          path: source
+      - name: Bonifica e censimento di tutti i quiz
+        working-directory: source/flutter_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tool/remove_offtopic_quizzes.py
+          python3 tool/audit_all_quiz_coverage.py
+          python3 tool/quiz_minimum_inventory.py
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: false
+      - name: Test Flutter dei cataloghi e della navigazione
+        working-directory: source/flutter_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get > "$RUNNER_TEMP/simula-qa-pub.log" 2>&1 || { echo "::error::Dipendenze Flutter non risolte"; exit 1; }
+          flutter analyze --no-fatal-infos --no-fatal-warnings > "$RUNNER_TEMP/simula-qa-analyze.log" 2>&1 || { echo "::error::Analisi Flutter fallita"; exit 1; }
+          flutter test --concurrency=1 --reporter expanded test/exam_navigation_test.dart test/auth_signup_flow_test.dart test/full_bank_reachability_test.dart test/mit_ab_quality_test.dart test/paesi_integrati_test.dart test/spain_communities_test.dart test/menu_localization_test.dart test/release_startup_test.dart > "$RUNNER_TEMP/simula-qa-tests.log" 2>&1 || { echo "::error::Test Flutter falliti; revisione necessaria"; grep -E '^.*(EXAM_NAVIGATION:|\[E\]|Some tests failed)' "$RUNNER_TEMP/simula-qa-tests.log" | tail -15 || true; exit 1; }
+          grep -E 'EXAM_NAVIGATION:|All tests passed' "$RUNNER_TEMP/simula-qa-tests.log" | tail -5
+          echo "CONTROLLO TERMINATO: nessuna compilazione o pubblicazione autorizzata"
+  ios:
+    # Explicit release hold: user requested content review before a new build.
+    if: ${{ false }}
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
