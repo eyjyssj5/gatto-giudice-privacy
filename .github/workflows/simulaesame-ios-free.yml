@@ -1,7 +1,7 @@
 name: SimulaEsame iOS - runner gratuito TestFlight
 on:
   push:
-    branches: [ci/simulaesame-ios-testflight-20261130]
+    branches: [ci/simulaesame-ios-droni-20261201]
     paths: ['.github/workflows/simulaesame-ios-free.yml']
   workflow_dispatch:
 permissions:
@@ -109,7 +109,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: eyjyssj5/simulaesame-AIVEVIA
-          ref: refs/heads/feature/simulaesame-ios-purchase-recovery-20261130
+          ref: refs/heads/feature/simulaesame-droni-500-20261201
           ssh-key: ${{ secrets.SIMULA_SOURCE_DEPLOY_KEY }}
           persist-credentials: false
           path: source
@@ -122,6 +122,7 @@ jobs:
           grep -Fq 'SK2Transaction.unfinishedTransactions()' flutter_app/lib/play_store.dart
           grep -Fq 'in_app_purchase_storekit: 0.4.17' flutter_app/pubspec.yaml
           grep -Fq 'on SignupRateLimited' flutter_app/lib/access_gate.dart
+          python3 -c 'import json; from pathlib import Path; files=[Path("flutter_app/assets/data/banks") / n for n in ("aivevia_droni_a1a3_v114.json", "aivevia_droni_a2_v114.json")]; assert all(len(json.loads(p.read_text(encoding="utf-8"))) == 500 for p in files)'
           python3 -c 'import json,pathlib; p=pathlib.Path("flutter_app/assets/data/banks"); files=[p/"aivevia_droni_a1a3_v114.json",p/"aivevia_droni_a2_v114.json"]; data=[json.loads(f.read_text()) for f in files]; assert all(len(bank)==len({q["id"] for q in bank})==len({q["text"].strip().casefold() for q in bank})==500 for bank in data), "Banche droni incomplete o duplicate"; print("Banche droni: 500 A1/A3 + 500 A2")'
       - name: Verifica SDK
         run: |
